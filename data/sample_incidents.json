@@ -1,0 +1,182 @@
+[
+    {
+        "id": "inc-001",
+        "title": "Payment Service OOM Kill — JVM Heap Exhaustion",
+        "description": "The payment-service pod was killed by the OOM killer after its JVM heap grew to 100% due to unbounded cache loading during peak traffic. The service restarted 4 times within 30 minutes before auto-scaling kicked in.",
+        "root_cause": "Unbounded Guava cache in CacheLoader.loadAll() caused heap exhaustion. Cache had no eviction policy and loaded the entire product catalogue (8 GB) into memory on startup.",
+        "fix_applied": "Added LRU eviction to the cache (max 500k entries). Increased JVM heap to 8 GB. Added -XX:+HeapDumpOnOutOfMemoryError for future diagnostics. Set resource limits in K8s deployment.",
+        "service": "payment-service",
+        "severity": "CRITICAL",
+        "tags": [
+            "oom",
+            "jvm",
+            "heap",
+            "cache",
+            "kubernetes"
+        ],
+        "occurred_at": "2024-02-14T03:22:00",
+        "resolved_at": "2024-02-14T04:45:00"
+    },
+    {
+        "id": "inc-002",
+        "title": "User Service — HikariCP Database Connection Pool Exhaustion",
+        "description": "The user-service became unable to serve requests because all 50 HikariCP DB connections were held by long-running queries. New requests timed out after 5 seconds waiting for a connection. Error rate reached 100%.",
+        "root_cause": "A missing index on the orders.user_id column caused full table scans. Each scan held a connection open for 25–40 seconds, exhausting the pool under normal load.",
+        "fix_applied": "Added composite index on (user_id, created_at). Increased connection pool to 100 (temporary). Added query timeout of 10s. Added slow-query alerting at 5s threshold.",
+        "service": "user-service",
+        "severity": "HIGH",
+        "tags": [
+            "database",
+            "connection-pool",
+            "hikaricp",
+            "slow-query",
+            "index-missing"
+        ],
+        "occurred_at": "2024-03-01T14:10:00",
+        "resolved_at": "2024-03-01T15:30:00"
+    },
+    {
+        "id": "inc-003",
+        "title": "Data Pipeline — Disk Full on Data Node",
+        "description": "The ETL data pipeline halted with IOError: [Errno 28] No space left on device. The /data filesystem on data-node-03 reached 100% capacity during a large batch ingest job. Kafka consumer lag grew to 2M messages over 3 hours.",
+        "root_cause": "Log rotation was misconfigured — old pipeline output files were not being purged. A backlog of 14-day-old files accumulated and consumed 900 GB over 6 weeks.",
+        "fix_applied": "Deleted files older than 7 days (freed 850 GB). Fixed logrotate config to purge output files weekly. Added disk usage alert at 75%/85%/95%. Mounted separate EBS volume for pipeline output.",
+        "service": "data-pipeline",
+        "severity": "HIGH",
+        "tags": [
+            "disk-full",
+            "ioerror",
+            "etl",
+            "log-rotation",
+            "storage"
+        ],
+        "occurred_at": "2024-01-20T09:45:00",
+        "resolved_at": "2024-01-20T11:00:00"
+    },
+    {
+        "id": "inc-004",
+        "title": "Recommendation Engine — CPU Runaway in Feature Extractor",
+        "description": "The daily model retraining job pinned worker-thread-14 at 97% CPU for over 20 minutes, triggering the CPU limit kill. The job failed 3 nights in a row before engineers investigated.",
+        "root_cause": "A circular reference in the collaborative-filtering graph caused an infinite loop in FeatureExtractor.computeEmbedding() when processing user clusters with bidirectional follow relationships.",
+        "fix_applied": "Added visited-set guard to DFS traversal in computeEmbedding(). Added CPU time limit of 600s per thread with graceful shutdown. Added unit test for cyclic graphs. Job now completes in 8 minutes.",
+        "service": "recommendation-engine",
+        "severity": "MEDIUM",
+        "tags": [
+            "cpu",
+            "infinite-loop",
+            "ml-training",
+            "graph",
+            "dfs"
+        ],
+        "occurred_at": "2024-04-05T02:00:00",
+        "resolved_at": "2024-04-05T10:00:00"
+    },
+    {
+        "id": "inc-005",
+        "title": "Search Cluster — Elasticsearch Split-Brain Network Partition",
+        "description": "search-node-02 became isolated from the cluster after a network switch failure. Both the 2-node partition and the isolated node attempted to elect themselves as master, causing a split-brain. Writes were rejected and cluster health went RED.",
+        "root_cause": "Network switch sw-rack-03 dropped all traffic due to firmware bug. Minimum master nodes (discovery.zen.minimum_master_nodes) was set to 1 instead of 2, allowing both sides to elect a master.",
+        "fix_applied": "Updated minimum_master_nodes to 2 (majority of 3). Replaced faulty switch. Upgraded Elasticsearch to 8.x (uses Raft-based consensus, eliminates split-brain risk). Added cluster-health monitoring.",
+        "service": "search-cluster",
+        "severity": "CRITICAL",
+        "tags": [
+            "elasticsearch",
+            "split-brain",
+            "network-partition",
+            "cluster",
+            "master-election"
+        ],
+        "occurred_at": "2024-02-28T22:15:00",
+        "resolved_at": "2024-02-29T01:30:00"
+    },
+    {
+        "id": "inc-006",
+        "title": "API Gateway — Redis Connection Timeout Under Load",
+        "description": "The API gateway began returning 503 errors as Redis connections timed out. Rate-limiting and session storage both failed simultaneously. 40% of requests returned errors for 18 minutes.",
+        "root_cause": "Redis was running on a t3.micro instance. A thundering-herd of 10k concurrent connections (triggered by a bot scraping campaign) exhausted Redis's connection limit (1024) and caused connection queuing.",
+        "fix_applied": "Upgraded Redis to r6g.large (10k connections). Enabled Redis AUTH and connection rate limiting. Added circuit breaker in API gateway with local fallback for rate limiting. Blocked bot IP ranges.",
+        "service": "api-gateway",
+        "severity": "HIGH",
+        "tags": [
+            "redis",
+            "connection-limit",
+            "thundering-herd",
+            "circuit-breaker",
+            "rate-limiting"
+        ],
+        "occurred_at": "2024-03-18T16:40:00",
+        "resolved_at": "2024-03-18T16:58:00"
+    },
+    {
+        "id": "inc-007",
+        "title": "Kubernetes Node — kubelet OOM and Pod Evictions",
+        "description": "k8s-node-05 experienced memory pressure and the kubelet began evicting best-effort pods. 12 pods were evicted within 5 minutes, causing cascading failures in downstream services.",
+        "root_cause": "The node ran without memory limits on most pods. A single analytics-job pod leaked memory (4 GB in 10 minutes) due to a Pandas DataFrame not being released after processing.",
+        "fix_applied": "Added memory limits and requests to all pod specs. Fixed memory leak in analytics-job (explicit del + gc.collect()). Added node-pressure taint to trigger faster eviction of lower-priority pods. Enabled VPA.",
+        "service": "kubernetes-cluster",
+        "severity": "HIGH",
+        "tags": [
+            "kubernetes",
+            "oom",
+            "pod-eviction",
+            "memory-leak",
+            "pandas"
+        ],
+        "occurred_at": "2024-04-10T11:20:00",
+        "resolved_at": "2024-04-10T12:05:00"
+    },
+    {
+        "id": "inc-008",
+        "title": "PostgreSQL — Autovacuum Bloat Causing Query Slowdown",
+        "description": "Query latency on the orders table increased from 20ms to 8s over two weeks. No code changes were deployed. The issue was only noticed when SLA breaches triggered PagerDuty alerts.",
+        "root_cause": "Autovacuum was disabled on the orders table (a legacy setting). Dead tuple accumulation reached 800M rows, causing massive sequential scan overhead and index bloat.",
+        "fix_applied": "Re-enabled autovacuum. Ran manual VACUUM ANALYZE. Rebuilt bloated indexes. Added pg_stat_user_tables monitoring dashboard. Set autovacuum_scale_factor=0.01 for high-write tables.",
+        "service": "postgres-primary",
+        "severity": "MEDIUM",
+        "tags": [
+            "postgresql",
+            "autovacuum",
+            "table-bloat",
+            "slow-query",
+            "index-bloat"
+        ],
+        "occurred_at": "2024-01-05T00:00:00",
+        "resolved_at": "2024-01-05T14:00:00"
+    },
+    {
+        "id": "inc-009",
+        "title": "Microservice — gRPC Deadline Exceeded Cascade",
+        "description": "checkout-service started returning 503 errors. Root cause traced through 4 microservice hops: checkout → inventory → pricing → promotions. The promotions service had a cold-start delay after a deployment.",
+        "root_cause": "The promotions-service had a 45-second startup time due to loading a 500 MB ML model. gRPC default deadline of 5s caused timeouts to cascade up the call chain with no retry or fallback.",
+        "fix_applied": "Added readiness probe to promotions-service (waits for model load). Added gRPC deadline propagation with 30s total budget. Added fallback (skip promotions) when service is unavailable. Pre-warm model on startup.",
+        "service": "checkout-service",
+        "severity": "HIGH",
+        "tags": [
+            "grpc",
+            "deadline",
+            "cascade-failure",
+            "cold-start",
+            "microservices"
+        ],
+        "occurred_at": "2024-03-25T09:00:00",
+        "resolved_at": "2024-03-25T09:45:00"
+    },
+    {
+        "id": "inc-010",
+        "title": "Message Queue — RabbitMQ Memory Alarm Blocking Producers",
+        "description": "All message producers (5 services) stopped publishing when RabbitMQ entered memory alarm state. Message lag grew to 500k messages over 2 hours. Services appeared frozen to end users.",
+        "root_cause": "RabbitMQ's vm_memory_high_watermark was set to 0.4 (40% of 4 GB = 1.6 GB). A slow consumer on the notifications queue caused message accumulation, pushing memory past the watermark.",
+        "fix_applied": "Increased RabbitMQ instance to 8 GB RAM. Fixed slow consumer (threading bug). Added per-queue message TTL of 24h. Added consumer lag monitoring with alert at 10k messages. Enabled lazy queues for persistence.",
+        "service": "rabbitmq",
+        "severity": "CRITICAL",
+        "tags": [
+            "rabbitmq",
+            "memory-alarm",
+            "message-queue",
+            "slow-consumer",
+            "backpressure"
+        ],
+        "occurred_at": "2024-02-07T13:30:00",
+        "resolved_at": "2024-02-07T15:45:00"
+    }
+]

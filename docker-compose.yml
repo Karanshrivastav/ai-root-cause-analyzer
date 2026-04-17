@@ -1,0 +1,132 @@
+# =============================================================================
+# AI Root Cause Analyzer — docker-compose.yml
+# Services:
+#   - app         : FastAPI backend
+#   - elasticsearch: Log storage (optional, app works without it)
+#   - kibana      : ES visualisation (optional)
+#   - dashboard   : Streamlit UI
+# =============================================================================
+
+version: "3.9"
+
+# ── Shared health-check defaults ─────────────────────────────────────────────
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 30s
+  timeout: 10s
+  retries: 5
+  start_period: 30s
+
+services:
+
+  # ── FastAPI Application ─────────────────────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: rca-app
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      - APP_ENV=${APP_ENV:-development}
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - CHROMA_PERSIST_DIR=/app/data/chroma_db
+      - PYTHONPATH=/app
+    volumes:
+      - chroma_data:/app/data/chroma_db
+      # Mount source for hot-reload in dev (remove in prod)
+      - .:/app
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - rca-network
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')" ]
+
+  # ── Elasticsearch ───────────────────────────────────────────────────────────
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.2
+    container_name: rca-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms512m -Xmx1g
+      - xpack.security.enabled=false # disable auth for local dev
+      - xpack.security.transport.ssl.enabled=false
+      - logger.level=WARN
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    networks:
+      - rca-network
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: [ "CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1" ]
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+
+  # ── Kibana (optional, comment out if not needed) ────────────────────────────
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.13.2
+    container_name: rca-kibana
+    restart: unless-stopped
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - xpack.security.enabled=false
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - rca-network
+    profiles:
+      - observability # only start with: docker-compose --profile observability up
+
+  # ── Streamlit Dashboard ─────────────────────────────────────────────────────
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: rca-dashboard
+    restart: unless-stopped
+    ports:
+      - "${STREAMLIT_PORT:-8501}:8501"
+    env_file:
+      - .env
+    environment:
+      - API_BASE_URL=http://app:8000
+    command: >
+      streamlit run dashboard/app.py --server.port=8501 --server.address=0.0.0.0 --server.headless=true --browser.gatherUsageStats=false
+    volumes:
+      - .:/app
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - rca-network
+
+# ── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  es_data:
+    driver: local
+  chroma_data:
+    driver: local
+
+# ── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  rca-network:
+    driver: bridge
